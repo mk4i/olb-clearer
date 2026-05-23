@@ -1,4 +1,4 @@
-async function clearTheEntireBook() {
+(async () => {
 	// Aliases
 	const
 	elementsWithClass = document.getElementsByClassName.bind(document),
@@ -22,56 +22,85 @@ async function clearTheEntireBook() {
 	}
 
 	// Click function with delay
-	async function clickWithDelay(element, timeMillis = 96) {
-		element.click();
+	async function clickWithDelay(element, timeMillis = 120) {
+		element?.click();
 		return new Promise(resolve => setTimeout(resolve, timeMillis));
 	}
 
-	// Wait until an element is removed or changes class.
-	// For performance reasons, set the `root` to the container of the element.
-	// The containter should not be removed.
-	async function waitForRemoval(target, timeout = 0, root = document.documentElement) {
-		if (!target || !root.contains(target)) return Promise.resolve();
+	// Wait until all targets are either removed or receive at least one class-change
+	// - targets: single Element, NodeList, Array, or Set of Elements
+	// - timeout: ms (0 = no timeout)
+	// - root: container to observe (for performance; must not be removed)
+	async function waitForAllRemovedOrClassChanged(targets, timeout = 0, root = document.documentElement) {
+		// Normalize targets to an array of Elements
+		const list = Array.from(targets instanceof Element ? [targets] : targets || []);
+		if (list.length === 0) return Promise.resolve();
+
+		// Create a Set of pending elements we still watch
+		const pending = new Set();
+		for (const el of list) if (el && root.contains(el)) pending.add(el);
+
+		// If none of the provided targets are inside root (already removed) -> resolve
+		if (pending.size === 0) return Promise.resolve();
 
 		return new Promise((resolve, reject) => {
+			let timer = null;
+
+			const markDone = (el) => {
+				pending.delete(el);
+				if (pending.size === 0) {
+					cleanup();
+					resolve();
+				}
+			};
+
+			const isAffecting = (mutationNode, target) =>
+				mutationNode === target ||
+				(mutationNode.contains && mutationNode.contains(target)) ||
+				(target.contains && target.contains(mutationNode));
+
 			const observer = new MutationObserver(mutationList => {
 				for (const mutation of mutationList) {
 					if (mutation.type === "childList") {
+						// nodes removed from the DOM
 						for (const removed of mutation.removedNodes) {
-							if (removed === target || removed.contains?.(target)) {
-								observer.disconnect();
-								if (timer) clearTimeout(timer);
-								resolve();
-								return;
+							// check each pending target whether it was removed (or contained by removed node)
+							for (const target of Array.from(pending)) {
+								if (removed === target || removed.contains?.(target)) {
+									markDone(target);
+								}
 							}
 						}
 					} else if (mutation.type === "attributes" && mutation.attributeName === "class") {
-						// class changed on mutation.target (could be target itself or an ancestor)
-						// decide which class-change should resolve; here we resolve on any class change affecting the target node
-						const node = mutation.target;
-						if (node === target || node.contains?.(target) || target.contains?.(node)) {
-							observer.disconnect();
-							if (timer) clearTimeout(timer);
-							resolve();
-							return;
+						// a class attribute changed somewhere; check which pending targets are affected
+						for (const target of Array.from(pending)) {
+							if (isAffecting(mutation.target, target)) {
+								markDone(target); // treat any class mutation that affects the target as "changed"
+							}
 						}
 					}
 				}
 
-				if (!root.contains(target)) {
-					observer.disconnect();
-					if (timer) clearTimeout(timer);
-					resolve();
+				// If some targets were removed outside of observed mutations (rare), check containment
+				for (const target of Array.from(pending)) {
+					if (!root.contains(target)) markDone(target);
 				}
 			});
 
-			observer.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class"]});
+			observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
 
-			let timer = null;
+			const cleanup = () => {
+				observer.disconnect();
+				if (timer) {
+					clearTimeout(timer);
+					timer = null;
+				}
+			};
+
 			if (timeout > 0) {
 				timer = setTimeout(() => {
-					observer.disconnect();
-					reject(new Error("waitUntilRemoved: timeout"))
+					cleanup();
+					reject(new Error("waitForAllRemovedOrClassChanged: timeout"));
 				}, timeout);
 			}
 		});
@@ -99,7 +128,6 @@ async function clearTheEntireBook() {
 	const
 	pageViewButton = elementById("menu-bar-page-view"),
 	deleteAnswersButton = elementQuery("[title='Delete answers']")?.firstChild,
-	drawAndHilightButton = elementById("menu-bar-pen-and-highlight"),
 	pageJumpButton = elementById("menu-bar-page-jump");
 
 	if (!deleteAnswersButton) {
@@ -114,7 +142,11 @@ async function clearTheEntireBook() {
 	await clickWithDelay(pageViewButton);
 	await clickWithDelay(pageViewButton.nextSibling.firstChild.children[2].firstChild);
 
+	// Open the draw and hilight menu
+	await clickWithDelay(elementById("menu-bar-pen-and-highlight"));
+
 	const
+	deleteDrawingsButton = elementQuery("[title='Delete all marks']"),
 	nextPageButton = elementQuery(".next-page-move-icon");
 
 	// Jump to start
@@ -122,9 +154,12 @@ async function clearTheEntireBook() {
 	await clickWithDelay(elementQuery(".page-jump-grid-wrapper").children[11]); // "GO" button
 
 	while (true) {
-		// Wait up to 100 seconds for the page to load
+		// Wait up to 100 seconds for the pages to load
 		// The loading text will be removed
-		await waitForRemoval(Array.from(elementsWithClass("loading-text")).at(-1) || null, 1e5, elementById("interactive-pages-wrap"));
+		await waitForAllRemovedOrClassChanged(elementsWithClass("loading-text"), 1e5, elementById("interactive-pages-wrap"));
+
+		// Delay
+		clickWithDelay(null, 90);
 
 		// Delete bookmarks if they exist.
 		[...elementsWithClass("book-mark-on")].forEach(element => {
@@ -138,30 +173,29 @@ async function clearTheEntireBook() {
 		}
 
 		// Delete drawings
-		await clickWithDelay(drawAndHilightButton);
-		const deleteDrawingsButton = elementQuery("[title='Delete all marks']");
 		if (!deleteDrawingsButton.disabled) {
 			await clickWithDelay(deleteDrawingsButton);
 		}
-		await clickWithDelay(drawAndHilightButton);
 
 		// Delete answer notes that have text
-		for (const element of [...elementsWithClass("answer-note-ic")].filter(el => el.style.backgroundImage !== "")) {
+		const filledAnswerNotes = [...elementsWithClass("answer-note-ic")].filter(el => el.style.backgroundImage !== "");
+		for (const element of filledAnswerNotes) {
 			await clickWithDelay(element);
 			await clickWithDelay(elementQuery(".answer-note-clear-btn"));
 			await clickWithDelay(elementQuery(".answer-note-close-btn"));
+			await waitForAllRemovedOrClassChanged(elementsWithClass("answer-note-container-closing"), 4e3, elementById("interactive-pages-wrap"));
 		}
 
 		// Delete voice memos
 		for (const element of [...elementsWithClass("memo-audio-ic")]) {
 			await clickWithDelay(element);
 			// Wait up to 30 seconds for the audio to load
-			await waitForRemoval(elementQuery(".memo-audio-status-loading"), 3e4, elementQuery(".memo-audio-container"));
+			await waitForAllRemovedOrClassChanged(elementQuery(".memo-audio-status-loading"), 3e4, elementQuery(".memo-audio-container"));
 			await clickWithDelay(elementQuery(".memo-audio-close-btn").nextSibling); // Delete button
 			await clickWithDelay(elementQueryAndText(".sc-feUZmu.bUTdaa", "OK")); // Accept the dialog
 			// Wait up to 20 seconds for the audio to delete
 			// The dialog will be hidden after the audio has been deleted
-			await waitForRemoval(elementById("alert-dimming"), 2e4, elementById("root").firstChild);
+			await waitForAllRemovedOrClassChanged(elementById("alert-dimming"), 2e4, elementById("root").firstChild);
 		}
 
 		// Delete memo texts
@@ -187,6 +221,4 @@ async function clearTheEntireBook() {
 	elementQuery("[title='Save & close']").click();
 
 	// That's about it.
-}
-
-clearTheEntireBook();
+})();

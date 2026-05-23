@@ -19,14 +19,14 @@ View the steps to reproduce based on your preferred web browser:
 - **[Safari](safari.md)**
 
 To clear one book (<250 pages), the whole process from start to finish should take **under 15 minutes**.  
-Every additional book of similar capacity that is cleared contigously will add roughly 3 minutes.
+Every additional book of similar capacity that is cleared contiguously will add roughly 3 minutes.
 
 ## Source code
 
 **[View the source code](src/clearer.js)**  
-The code was minified with [Minify JS Online](https://minify-js.com/) `v1.3.2`.
+The code was minified with [Minify JS Online](https://minify-js.com/) `v1.3.2`. View the raw minified code [here](src/minified.js).
 
-## Ovreview of what it does
+## Overview of what it does
 
 When running the script correctly, it does the following:
 
@@ -34,6 +34,7 @@ When running the script correctly, it does the following:
 - enables two page view
 - goes to page 0
 - for each set of two pages:
+	- waits for the pages to load
 	- deletes all bookmarks on those pages
 	- deletes answers
 	- deletes drawings
@@ -55,4 +56,4 @@ The time taken depends on various factors, such as:
 - number of pages containing answers (more is slower)
 - number of bookmarks (more is slower, negligible)
 - internet speed (faster is faster)
-- preprogrammed post-click delay (more is slower but less stable)
+- preprogrammed post-click delay (more is slower but more stable)
